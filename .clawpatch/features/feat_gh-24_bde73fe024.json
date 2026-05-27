@@ -48,7 +48,7 @@
     "filesystem",
     "concurrency"
   ],
-  "status": "needs-fix",
+  "status": "fixed",
   "lock": null,
   "findingIds": [
     "fnd_sig-gh-24-e0126d09e6_385542f774"
@@ -65,5 +65,5 @@
     }
   ],
   "createdAt": "2026-05-27T04:06:17.910Z",
-  "updatedAt": "2026-05-27T04:06:17.910Z"
+  "updatedAt": "2026-05-27T04:45:05.718Z"
 }
