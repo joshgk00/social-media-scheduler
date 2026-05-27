@@ -58,7 +58,7 @@
     "network",
     "filesystem"
   ],
-  "status": "needs-fix",
+  "status": "fixed",
   "lock": null,
   "findingIds": [
     "fnd_sig-gh-12-d3dda3272a_adac5ec26c"
@@ -75,5 +75,5 @@
     }
   ],
   "createdAt": "2026-05-27T04:06:17.910Z",
-  "updatedAt": "2026-05-27T04:06:17.910Z"
+  "updatedAt": "2026-05-27T06:08:23.895Z"
 }
