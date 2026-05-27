@@ -39,7 +39,7 @@
     "database",
     "concurrency"
   ],
-  "status": "needs-fix",
+  "status": "fixed",
   "lock": null,
   "findingIds": [
     "fnd_sig-gh-18-642750077f_da3fc2d858"
@@ -56,5 +56,5 @@
     }
   ],
   "createdAt": "2026-05-27T04:07:04.328Z",
-  "updatedAt": "2026-05-27T04:07:04.328Z"
+  "updatedAt": "2026-05-27T04:18:53.243Z"
 }
