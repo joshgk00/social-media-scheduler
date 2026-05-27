@@ -47,7 +47,7 @@
   "trustBoundaries": [
     "filesystem"
   ],
-  "status": "needs-fix",
+  "status": "fixed",
   "lock": null,
   "findingIds": [
     "fnd_sig-gh-22-7d002311ef_9bb9359c10"
@@ -64,5 +64,5 @@
     }
   ],
   "createdAt": "2026-05-27T04:06:17.910Z",
-  "updatedAt": "2026-05-27T04:06:17.910Z"
+  "updatedAt": "2026-05-27T05:37:42.256Z"
 }
