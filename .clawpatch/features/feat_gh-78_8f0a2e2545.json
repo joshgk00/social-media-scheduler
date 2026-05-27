@@ -60,7 +60,7 @@
     "network",
     "filesystem"
   ],
-  "status": "needs-fix",
+  "status": "fixed",
   "lock": null,
   "findingIds": [
     "fnd_sig-gh-78-d07a848d62_a09c311972"
@@ -77,5 +77,5 @@
     }
   ],
   "createdAt": "2026-05-27T04:06:17.910Z",
-  "updatedAt": "2026-05-27T04:06:17.910Z"
+  "updatedAt": "2026-05-27T04:58:25.838Z"
 }
