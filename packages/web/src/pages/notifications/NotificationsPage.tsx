@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
 import { CheckCheck, Trash2 } from 'lucide-react';
@@ -57,6 +57,7 @@ function NotificationSkeletonRows() {
 function NotificationsPageView({
   rows,
   isLoading = false,
+  listNotice,
   onMarkRead,
   onMarkAllRead,
   onClearRead,
@@ -70,6 +71,7 @@ function NotificationsPageView({
 }: {
   rows: NotificationRowData[];
   isLoading?: boolean;
+  listNotice?: ReactNode;
   onMarkRead?: (notificationId: string) => Promise<unknown> | unknown;
   onMarkAllRead?: () => Promise<unknown> | unknown;
   onClearRead?: () => Promise<unknown> | unknown;
@@ -86,6 +88,7 @@ function NotificationsPageView({
     onNextPage: () => void;
   };
 }) {
+  const [isClearing, setIsClearing] = useState(false);
   const pageUnreadCount = useMemo(
     () => rows.filter((notification) => notification.readAt === null).length,
     [rows],
@@ -101,10 +104,13 @@ function NotificationsPageView({
   }
 
   async function handleClearRead() {
+    setIsClearing(true);
     try {
       await onClearRead?.();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not clear read notifications');
+    } catch {
+      toast.error('Could not clear read notifications');
+    } finally {
+      setIsClearing(false);
     }
   }
 
@@ -128,8 +134,9 @@ function NotificationsPageView({
               type="button"
               variant="outline"
               onClick={() => void handleClearRead()}
+              loading={isClearing}
+              leadingIcon={<Trash2 className="h-4 w-4" aria-hidden="true" />}
             >
-              <Trash2 className="h-4 w-4" aria-hidden="true" />
               Clear read
             </Button>
           </div>
@@ -144,9 +151,10 @@ function NotificationsPageView({
       />
 
       <Card className="overflow-hidden">
+        {listNotice}
         {isLoading ? <NotificationSkeletonRows /> : null}
 
-        {!isLoading && rows.length === 0 ? (
+        {!isLoading && !listNotice && rows.length === 0 ? (
           <div className="px-4 py-12">
             <EmptyState
               icon={CheckCheck}
@@ -211,10 +219,35 @@ function NotificationsPageContainer() {
     : 1;
   const currentPage = notificationsQuery.data?.page ?? filters.page ?? 1;
 
+  let listNotice: ReactNode = null;
+  if (notificationsQuery.isPaused) {
+    listNotice = (
+      <p role="status" className="px-4 py-3 text-sm text-muted-foreground">
+        Waiting for a connection to load notifications.
+      </p>
+    );
+  } else if (notificationsQuery.isError) {
+    listNotice = (
+      <div role="alert" className="flex items-center justify-between gap-2 px-4 py-3 text-sm">
+        <span>Could not load notifications.{rows.length > 0 && ' This list may be out of date.'}</span>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={notificationsQuery.isFetching}
+          onClick={() => void notificationsQuery.refetch({ cancelRefetch: false })}
+        >
+          Try again
+        </Button>
+      </div>
+    );
+  }
+
   return (
     <NotificationsPageView
       rows={rows}
-      isLoading={notificationsQuery.isLoading}
+      isLoading={notificationsQuery.isPending && !notificationsQuery.isPaused}
+      listNotice={listNotice}
       onMarkRead={(notificationId) => markReadMutation.mutateAsync(notificationId)}
       onMarkAllRead={() => markAllReadMutation.mutateAsync()}
       onClearRead={() => clearReadMutation.mutateAsync()}

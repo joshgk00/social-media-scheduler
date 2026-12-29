@@ -209,7 +209,10 @@ export function useClearRead() {
 
   return useMutation({
     mutationFn: () => apiClient.post<{ ok: boolean; deleted: number }>('/api/notifications/clear-read'),
-    onSuccess: () => {
+    onSuccess: async () => {
+      // A list GET started before the delete can still return cleared rows.
+      // Match all filter objects, including inactive pages, and leave the shared count alone.
+      await queryClient.cancelQueries({ queryKey: ['notifications', {}] });
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
     },
   });
