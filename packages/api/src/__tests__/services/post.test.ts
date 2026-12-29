@@ -290,14 +290,10 @@ function createGetPostsMockDb(options: {
   postRows?: unknown[];
   total?: number;
   tagRows?: unknown[];
-  hasTagFilter?: boolean;
 }) {
   const postRows = options.postRows ?? [];
   const total = options.total ?? postRows.length;
   const tagRows = options.tagRows ?? [];
-  const hasTagFilter = options.hasTagFilter ?? false;
-
-  let selectCallIndex = 0;
 
   function makeSelectChain(result: unknown[]) {
     const chain: Record<string, any> = {};
@@ -312,22 +308,11 @@ function createGetPostsMockDb(options: {
     return chain;
   }
 
-  // When tagId is present, the first select builds a subquery object
-  // Sequence with tagFilter: 1=subquery, 2=posts, 3=count, 4=tags
-  // Sequence without tagFilter: 1=posts, 2=count, 3=tags
-  const selectFn = vi.fn().mockImplementation(() => {
-    selectCallIndex++;
-    if (hasTagFilter) {
-      if (selectCallIndex === 1) return makeSelectChain([]);
-      if (selectCallIndex === 2) return makeSelectChain(postRows);
-      if (selectCallIndex === 3) return makeSelectChain([{ total }]);
-      if (selectCallIndex === 4) return makeSelectChain(tagRows);
-    } else {
-      if (selectCallIndex === 1) return makeSelectChain(postRows);
-      if (selectCallIndex === 2) return makeSelectChain([{ total }]);
-      if (selectCallIndex === 3) return makeSelectChain(tagRows);
-    }
-    return makeSelectChain([]);
+  const selectFn = vi.fn((fields: Record<string, unknown>) => {
+    if ('post' in fields) return makeSelectChain(postRows);
+    if ('total' in fields) return makeSelectChain([{ total }]);
+    if ('name' in fields) return makeSelectChain(tagRows);
+    return makeSelectChain([]); // Tag filter subquery
   });
 
   return { select: selectFn } as any;
@@ -912,6 +897,8 @@ describe('post.service', () => {
   });
 
   describe('getPosts', () => {
+    const tag = { id: 'tag-1', name: 'News', color: '#123456' };
+
     it('returns paginated posts with total count', async () => {
       const postRows = [
         {
@@ -951,12 +938,47 @@ describe('post.service', () => {
       expect(result.posts[0].profile).toBeUndefined();
     });
 
-    it('filters by status server-side', async () => {
-      const db = createGetPostsMockDb({ postRows: [], total: 0 });
+    it('skips the count on an empty first page', async () => {
+      const db = createGetPostsMockDb({});
 
-      await getPosts(db, 'user-1', { status: 'scheduled' as PostStatus });
+      const result = await getPosts(db, 'user-1', { status: 'scheduled' as PostStatus });
 
-      expect(db.select).toHaveBeenCalled();
+      expect(result.total).toBe(0);
+      expect(db.select).toHaveBeenCalledTimes(1);
+    });
+
+    it('loads tags without counting on a partial first page', async () => {
+      const db = createGetPostsMockDb({
+        postRows: [{ post: { id: 'post-1' } }],
+        tagRows: [{ ...tag, postId: 'post-1' }],
+      });
+
+      const result = await getPosts(db, 'user-1', {});
+
+      expect(result.total).toBe(1);
+      expect(result.posts[0].tags).toEqual([tag]);
+      expect(db.select).toHaveBeenCalledTimes(2);
+    });
+
+    it('counts matches when the page is past the end', async () => {
+      const db = createGetPostsMockDb({ total: 3 });
+
+      const result = await getPosts(db, 'user-1', { page: 3, limit: 2 });
+
+      expect(result.total).toBe(3);
+    });
+
+    it('falls back to counting when the last row exceeds the safe integer range', async () => {
+      const db = createGetPostsMockDb({
+        postRows: [{ post: { id: 'post-1' } }, { post: { id: 'post-2' } }],
+        total: Number.MAX_SAFE_INTEGER,
+      });
+      const page = (Number.MAX_SAFE_INTEGER - 1) / 3 + 1;
+
+      const result = await getPosts(db, 'user-1', { page, limit: 3 });
+
+      expect(result.total).toBe(Number.MAX_SAFE_INTEGER);
+      expect(db.select).toHaveBeenCalledWith(expect.objectContaining({ total: expect.anything() }));
     });
 
     it('filters by profileId server-side', async () => {
@@ -967,12 +989,18 @@ describe('post.service', () => {
       expect(db.select).toHaveBeenCalled();
     });
 
-    it('filters by tagId via junction table server-side', async () => {
-      const db = createGetPostsMockDb({ postRows: [], total: 0, hasTagFilter: true });
+    it('derives the filtered total from a short last page and still loads tags', async () => {
+      const db = createGetPostsMockDb({
+        postRows: [{ post: { id: 'post-5' } }],
+        tagRows: [{ ...tag, postId: 'post-5' }],
+      });
 
-      await getPosts(db, 'user-1', { tagId: 'tag-1' });
+      const result = await getPosts(db, 'user-1', { tagId: tag.id, search: 'news', page: 3, limit: 2 });
 
-      expect(db.select).toHaveBeenCalled();
+      expect(result.total).toBe(5);
+      expect(result.posts[0].tags).toEqual([tag]);
+      expect(db.select).toHaveBeenCalledWith({ postId: mockPostTags.postId });
+      expect(db.select).not.toHaveBeenCalledWith(expect.objectContaining({ total: expect.anything() }));
     });
 
     it('includes headline and rank when search is provided', async () => {

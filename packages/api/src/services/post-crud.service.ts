@@ -635,10 +635,19 @@ export async function getPosts(db: Db, userId: string, query: PostQuery) {
     .limit(limit)
     .offset(offset);
 
-  const [{ total }] = await db
-    .select({ total: drizzleCount() })
-    .from(posts)
-    .where(and(...conditions));
+  // A short page reveals the total unless the offset skipped every match.
+  let total = offset + postRows.length;
+  if (
+    postRows.length >= limit ||
+    (offset > 0 && postRows.length === 0) ||
+    !Number.isSafeInteger(total)
+  ) {
+    const [postCount] = await db
+      .select({ total: drizzleCount() })
+      .from(posts)
+      .where(and(...conditions));
+    total = postCount.total;
+  }
 
   const postIdsForTags = postRows.map(({ post }) => post.id);
   let tagsByPostId: Record<string, Array<{ id: string; name: string; color: string }>> = {};

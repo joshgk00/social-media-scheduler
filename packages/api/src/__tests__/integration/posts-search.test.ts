@@ -351,9 +351,10 @@ describe('posts search integration', () => {
     const queueScopeResult = await getPosts(db, USER_A_ID, {
       search: 'newsletter',
       searchScope: 'queue',
-      limit: 100,
+      limit: 1,
     });
 
+    expect(queueScopeResult.total).toBe(1);
     expect(queueScopeResult.posts).toHaveLength(1);
     expect(queueScopeResult.posts[0]?.id).toBe(QUEUED_MATCH_POST_ID);
     expect(queueScopeResult.posts[0]?.status).toBe('queued');
@@ -379,11 +380,20 @@ describe('posts search integration', () => {
   });
 
   it('preserves cross-tenant isolation for search results', async () => {
-    const result = await getPosts(db, USER_A_ID, { search: 'newsletter launch', limit: 100 });
+    const search = 'newsletter launch';
+    const result = await getPosts(db, USER_A_ID, { search, limit: 100 });
 
     expect(result.posts.map((post) => post.id)).not.toContain(USER_B_MATCH_POST_ID);
     expect(result.posts.map((post) => post.id)).not.toContain(USER_B_MATCH_POST_ID_2);
     expect(result.posts.every((post) => post.userId === USER_A_ID)).toBe(true);
+
+    const firstPage = await getPosts(db, USER_A_ID, { search, limit: 2 });
+    const pastEnd = await getPosts(db, USER_A_ID, { search, limit: 2, page: 4 });
+
+    expect(firstPage.posts).toHaveLength(2);
+    expect(firstPage.total).toBe(result.posts.length);
+    expect(pastEnd.posts).toHaveLength(0);
+    expect(pastEnd.total).toBe(result.posts.length);
   });
 
   it('omits search-only fields when search is absent and keeps default ordering', async () => {
