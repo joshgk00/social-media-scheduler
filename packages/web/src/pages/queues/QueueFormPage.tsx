@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams, useLocation } from 'react-router';
+import { useIsMutating, useQueryClient, type MutationFilters } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -152,12 +153,27 @@ export function formatQueueSaveError(error: unknown): string {
 }
 
 export default function QueueFormPage() {
-  const navigate = useNavigate();
   const { id } = useParams<{ id: string }>();
+  return <QueueForm key={id} id={id} />;
+}
+
+function QueueForm({ id }: { id?: string }) {
+  const navigate = useNavigate();
   const location = useLocation();
   const isEditing = !!id;
 
-  const { data: existingQueue, isLoading: isQueueLoading } = useQueue(id ?? '');
+  const queryClient = useQueryClient();
+  const queue = useQueue(id ?? '');
+  const existingQueue = queue.data;
+  const [loadedQueue, setLoadedQueue] = useState<typeof existingQueue>();
+  // The previous editor can unmount while its save is still in flight.
+  const updates: MutationFilters = {
+    mutationKey: ['queues', 'update'],
+    predicate: ({ state }) => (state.variables as { id: string } | undefined)?.id === id,
+  };
+  const updating = useIsMutating(updates) > 0;
+  const ready = !updating && queue.isSuccess && queue.fetchStatus === 'idle';
+  const waitingForQueue = isEditing && (!ready || loadedQueue !== existingQueue);
   const { data: profiles } = useProfiles();
   const createQueueMutation = useCreateQueue();
   const updateQueueMutation = useUpdateQueue();
@@ -171,7 +187,7 @@ export default function QueueFormPage() {
   });
 
   useEffect(() => {
-    if (isEditing && existingQueue) {
+    if (isEditing && ready && existingQueue && existingQueue !== loadedQueue) {
       form.reset({
         name: existingQueue.name,
         profileId: readQueueProfileId(existingQueue),
@@ -182,22 +198,16 @@ export default function QueueFormPage() {
         intervalUnit: existingQueue.intervalUnit as QueueFormValues['intervalUnit'],
         daysOfWeek: existingQueue.daysOfWeek,
         hourSlots: existingQueue.hourSlots,
-        startDate: existingQueue.startDate ?? undefined,
+        startDate: existingQueue.startDate ?? '',
         seasonalStart: existingQueue.seasonalStart ?? undefined,
         seasonalEnd: existingQueue.seasonalEnd ?? undefined,
         seasonalRepeat: existingQueue.seasonalRepeat,
         isRecycling: existingQueue.isRecycling,
-        notes: existingQueue.notes ?? undefined,
-      });
+        notes: existingQueue.notes ?? '',
+      }, { keepDirtyValues: true });
+      setLoadedQueue(existingQueue);
     }
-  }, [isEditing, existingQueue]); // eslint-disable-line react-hooks/exhaustive-deps -- form.reset is stable
-
-  useEffect(() => {
-    const profileId = readQueueProfileId(existingQueue);
-    if (isEditing && profileId && profiles?.some((profile) => profile.id === profileId)) {
-      form.setValue('profileId', profileId, { shouldValidate: true });
-    }
-  }, [existingQueue, form, isEditing, profiles]);
+  }, [existingQueue, form, isEditing, loadedQueue, ready]);
 
   useEffect(() => {
     if (!isEditing && copiedConfig) {
@@ -225,6 +235,17 @@ export default function QueueFormPage() {
   const isSaving = createQueueMutation.isPending || updateQueueMutation.isPending;
 
   function onSubmit(values: QueueFormValues) {
+    if (id) {
+      // A refresh can start or finish while the form validates, before React renders.
+      const detail = queryClient.getQueryState(['queues', id]);
+      if (
+        waitingForQueue ||
+        queryClient.isMutating(updates) > 0 ||
+        detail?.fetchStatus !== 'idle' ||
+        detail.isInvalidated ||
+        detail.data !== loadedQueue
+      ) return;
+    }
     setSaveError(null);
     if (
       values.scheduleMode === 'specific' &&
@@ -285,9 +306,25 @@ export default function QueueFormPage() {
     }
   }
 
-  if (isEditing && isQueueLoading) {
+  const loadProblem = isEditing && (queue.isPaused || (queue.isError && !queue.isFetching)) ? (
+    <Alert variant={queue.isPaused ? 'default' : 'destructive'}>
+      <AlertTitle>{queue.isPaused ? 'You’re offline' : 'Could not load the queue'}</AlertTitle>
+      <AlertDescription>
+        {queue.isPaused
+          ? 'Reconnect to load the latest queue settings.'
+          : 'Retry to load the latest settings before saving.'}
+      </AlertDescription>
+      <Button type="button" variant="outline" size="sm" className="mt-3" onClick={() => void queue.refetch()}>
+        Retry
+      </Button>
+    </Alert>
+  ) : null;
+
+  if (isEditing && !loadedQueue) {
+    if (loadProblem) return <main className="p-6 lg:p-8">{loadProblem}</main>;
     return (
       <main className="p-6 lg:p-8 space-y-6">
+        <p role="status" className="sr-only">Loading queue…</p>
         <Skeleton className="h-8 w-48" />
         <Skeleton className="h-10 w-full" />
         <Skeleton className="h-10 w-full" />
@@ -308,7 +345,7 @@ export default function QueueFormPage() {
             <Button type="button" variant="ghost" onClick={() => navigate(-1)}>
               Cancel
             </Button>
-            <Button type="submit" form="queue-form" disabled={isSaving}>
+            <Button type="submit" form="queue-form" disabled={isSaving || waitingForQueue}>
               {isSaving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               {isEditing ? 'Save Queue' : 'Create Queue'}
             </Button>
@@ -316,6 +353,8 @@ export default function QueueFormPage() {
         }
       />
 
+      {loadProblem}
+      {isEditing && queue.isFetching && <p role="status">Refreshing queue settings…</p>}
       <Form {...form}>
         <form id="queue-form" onSubmit={form.handleSubmit(onSubmit)} className="space-y-5" noValidate>
           <Card title="Basics" padded>

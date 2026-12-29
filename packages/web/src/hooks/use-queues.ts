@@ -98,9 +98,12 @@ export function useCreateQueue() {
 export function useUpdateQueue() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: ['queues', 'update'],
     mutationFn: ({ id, input }: { id: string; input: UpdateQueueInput }) =>
       apiClient.put<QueueDetail>(`/api/queues/${id}`, input),
-    onSuccess: () => {
+    onSuccess: async (_data, { id }) => {
+      // Invalidation can reuse a first load or leave an inactive request running.
+      await queryClient.cancelQueries({ queryKey: ['queues', id], exact: true });
       queryClient.invalidateQueries({ queryKey: ['queues'] });
     },
   });

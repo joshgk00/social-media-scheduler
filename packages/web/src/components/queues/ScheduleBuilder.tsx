@@ -231,7 +231,7 @@ export function ScheduleBuilder({ control, watch }: ScheduleBuilderProps) {
                     <Input
                       type="date"
                       value={field.value ? field.value.split('T')[0] : ''}
-                      onChange={(event) => field.onChange(event.target.value || undefined)}
+                      onChange={(event) => field.onChange(event.target.value)}
                     />
                   </FormControl>
                   <FormDescription>Leave blank to start immediately.</FormDescription>
