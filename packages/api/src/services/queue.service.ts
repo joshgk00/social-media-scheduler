@@ -245,6 +245,14 @@ export async function getQueues(db: Db, userId: string, filters: QueueQueryInput
     throw new QueueServiceError('Unable to load queues', 500);
   }
 
+  if (
+    queueRows.length === 0 ||
+    (filters.status === 'active' && queueRows.every((q) => q.isPaused)) ||
+    (filters.status === 'paused' && queueRows.every((q) => !q.isPaused))
+  ) {
+    return [];
+  }
+
   let postCountRows;
   try {
     postCountRows = await db
