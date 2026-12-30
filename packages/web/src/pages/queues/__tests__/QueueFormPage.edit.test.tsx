@@ -44,7 +44,7 @@ function setup(stale = false) {
 
   render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={['/queues/queue-1/edit']}>
+      <MemoryRouter initialEntries={['/away', '/queues/queue-1/edit']}>
         <Link to="/away">Leave</Link>
         <Link to="/queues/queue-2/edit">Switch queues</Link>
         <Routes>
@@ -314,5 +314,114 @@ it('still offers a fresh read if an uncertain save leaves the mutation cache', a
   await waitFor(() => expect(save()).toBeEnabled());
   expect(name()).toHaveValue(saved.name);
   expect(notes()).toHaveValue('Local note');
+  expect(put).toHaveBeenCalledOnce();
+});
+
+it('does not restore a discarded rename on a notes-only edit after Cancel', async () => {
+  const { put, reads } = setup();
+  for (const rename of ['First rename', 'Second rename']) {
+    put.mockRejectedValueOnce(new TypeError('Connection lost'));
+    fireEvent.change(name(), { target: { value: rename } });
+    fireEvent.click(save());
+    await waitFor(() => expect(check()).toBeEnabled());
+    fireEvent.click(check());
+    await waitFor(() => expect(reads).toHaveLength(1));
+    await act(async () => reads.shift()!(original));
+    await waitFor(() => expect(save()).toBeEnabled());
+    expect(name()).toHaveValue(rename);
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  fireEvent.click(await screen.findByRole('link', { name: 'Return' }));
+  await waitFor(() => expect(name()).toHaveValue(original.name));
+  fireEvent.change(notes(), { target: { value: 'Notes only' } });
+  fireEvent.click(save());
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(3));
+  expect(put.mock.calls[2][1]).toMatchObject({ name: original.name, notes: 'Notes only' });
+});
+
+it('keeps a newer draft on screen when a slow save succeeds', async () => {
+  const { put, reads } = setup();
+  let finish!: () => void;
+  put.mockReturnValueOnce(new Promise((resolve) => {
+    finish = () => resolve(saved);
+  }));
+  fireEvent.change(name(), { target: { value: saved.name } });
+  fireEvent.click(save());
+  await waitFor(() => expect(put).toHaveBeenCalledOnce());
+  fireEvent.change(notes(), { target: { value: 'Written during save' } });
+  await act(async () => finish());
+  await waitFor(() => expect(reads).toHaveLength(1));
+  await act(async () => reads[0](saved));
+  await waitFor(() => expect(notes()).toHaveValue('Written during save'));
+  expect(save()).toBeEnabled();
+  fireEvent.click(save());
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(2));
+  expect(put.mock.calls[1][1]).toMatchObject({ name: saved.name, notes: 'Written during save' });
+});
+
+it('retains a name changed back to its original value during a successful save', async () => {
+  const { put, reads } = setup();
+  let finish!: () => void;
+  put.mockReturnValueOnce(new Promise((resolve) => {
+    finish = () => resolve(saved);
+  }));
+  fireEvent.change(name(), { target: { value: saved.name } });
+  fireEvent.click(save());
+  await waitFor(() => expect(put).toHaveBeenCalledOnce());
+  fireEvent.change(name(), { target: { value: original.name } });
+  await act(async () => finish());
+  await waitFor(() => expect(reads).toHaveLength(1));
+  await act(async () => reads[0](saved));
+  await waitFor(() => expect(name()).toHaveValue(original.name));
+  expect(save()).toBeEnabled();
+  fireEvent.click(save());
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(2));
+  expect(put.mock.calls[1][1]).toMatchObject({ name: original.name });
+});
+
+it.each(['after a timeout', 'during the fresh read'])(
+  'keeps the original name when the user restores it %s',
+  async (when) => {
+    const { put, reads } = setup();
+    put.mockRejectedValueOnce(Object.assign(new Error('Timeout'), { status: 504 }));
+    fireEvent.change(name(), { target: { value: saved.name } });
+    fireEvent.click(save());
+    await waitFor(() => expect(check()).toBeEnabled());
+    if (when === 'after a timeout') {
+      fireEvent.change(name(), { target: { value: original.name } });
+    }
+    fireEvent.click(check());
+    await waitFor(() => expect(reads).toHaveLength(1));
+    if (when === 'during the fresh read') {
+      fireEvent.change(name(), { target: { value: original.name } });
+    }
+    await act(async () => reads[0](saved));
+    await waitFor(() => expect(save()).toBeEnabled());
+    expect(name()).toHaveValue(original.name);
+    expect(put).toHaveBeenCalledOnce();
+    fireEvent.click(save());
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2));
+    expect(put.mock.calls[1][1]).toMatchObject({ name: original.name });
+  },
+);
+
+it('keeps a correction when a later read finally sees the timed-out rename', async () => {
+  const { client, put, reads } = setup();
+  put.mockRejectedValueOnce(Object.assign(new Error('Timeout'), { status: 504 }));
+  fireEvent.change(name(), { target: { value: saved.name } });
+  fireEvent.click(save());
+  await waitFor(() => expect(check()).toBeEnabled());
+  fireEvent.change(name(), { target: { value: original.name } });
+  fireEvent.click(check());
+  await act(async () => reads[0]({ ...original, notes: 'Updated elsewhere' }));
+  await waitFor(() => expect(save()).toBeEnabled());
+  expect(name()).toHaveValue(original.name);
+  expect(notes()).toHaveValue('Updated elsewhere');
+  await act(async () => { void client.invalidateQueries({ queryKey: key, exact: true }); });
+  await waitFor(() => expect(reads).toHaveLength(2));
+  await act(async () => reads[1]({ ...saved, notes: 'More changes' }));
+  await waitFor(() => expect(save()).toBeEnabled());
+  expect(notes()).toHaveValue('More changes');
+  expect(name()).toHaveValue(original.name);
   expect(put).toHaveBeenCalledOnce();
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useLocation } from 'react-router';
 import { useMutationState, useQueryClient, type MutationFilters } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
@@ -164,6 +164,11 @@ function checkedSaveMessage(queue: QueueConfig, draft?: Partial<QueueFormValues>
     : 'The saved values match the edits you sent. The form keeps any newer edits.';
 }
 
+function changedFields(before: Partial<QueueFormValues>, after: QueueFormValues) {
+  const fields = Object.keys(before) as (keyof QueueFormValues)[];
+  return fields.filter((field) => JSON.stringify(before[field]) !== JSON.stringify(after[field]));
+}
+
 function isApiValidationIssue(value: unknown): value is ApiValidationIssue {
   return value !== null && typeof value === 'object';
 }
@@ -216,6 +221,7 @@ function QueueForm({ id }: { id?: string }) {
   const failedSave = lastSave && isUnconfirmedSave(lastSave.error)
     ? lastSave.variables as QueueUpdate
     : undefined;
+  const submittedValues = useRef<QueueFormValues | null>(null);
   const [retainedSave, setRetainedSave] = useState<QueueUpdate>();
   useEffect(() => {
     // The previous editor's mutation can expire while this one waits for a fresh read.
@@ -240,7 +246,18 @@ function QueueForm({ id }: { id?: string }) {
 
   useEffect(() => {
     if (isEditing && ready && existingQueue && existingQueue !== loadedQueue) {
+      // Returning to the old default does not count as dirty. Compare at read
+      // time because the user can keep editing after a timeout or during a retry.
+      const current = form.getValues();
+      // A late write can appear on a later read. Only the fields the user
+      // originally edited need protection then. Other fields can still refresh.
+      const submitted = submittedValues.current ?? (loadedQueue ? draft : undefined);
+      const newerEdits = submitted ? changedFields(submitted, current) : [];
       form.reset(queueValues(existingQueue), { keepDirtyValues: true });
+      for (const field of newerEdits) {
+        form.setValue(field, current[field], { shouldDirty: true });
+      }
+      submittedValues.current = null;
       // On re-entry recover only fields the user edited, never the old queue snapshot.
       if (!loadedQueue && draft) {
         for (const field of Object.keys(draft) as (keyof QueueFormValues)[]) {
@@ -321,16 +338,24 @@ function QueueForm({ id }: { id?: string }) {
     };
 
     if (isEditing && id) {
+      const submitted = structuredClone(form.getValues());
+      submittedValues.current = submitted;
       updateQueueMutation.mutate(
         { id, input: payload, draft: form.getValues(undefined, { dirtyFields: true }) },
         {
           onSuccess: () => {
             setSaveError(null);
+            if (changedFields(submitted, form.getValues()).length) {
+              toast.success('Queue updated. Your newer edits are still unsaved.');
+              return;
+            }
             toast.success('Queue updated.');
             navigate(`/queues/${id}`);
           },
           onError: (error) => {
-            if (!isUnconfirmedSave(error)) setSaveError(formatQueueSaveError(error));
+            if (isUnconfirmedSave(error)) return;
+            submittedValues.current = null;
+            setSaveError(formatQueueSaveError(error));
           },
         },
       );
@@ -346,6 +371,17 @@ function QueueForm({ id }: { id?: string }) {
         },
       });
     }
+  }
+
+  function cancelEdit() {
+    if (isEditing) {
+      // Otherwise a later visit could restore a discarded edit over the saved settings.
+      const cache = queryClient.getMutationCache();
+      for (const attempt of cache.findAll({ ...updates, status: 'error' })) {
+        if (isUnconfirmedSave(attempt.state.error)) cache.remove(attempt);
+      }
+    }
+    navigate(-1);
   }
 
   const loadProblem = isEditing && (queue.isPaused || (queue.isError && !queue.isFetching)) ? (
@@ -399,7 +435,7 @@ function QueueForm({ id }: { id?: string }) {
         subtitle="Set a recurring schedule. Posts in this queue auto-publish on the cadence you choose."
         actions={
           <>
-            <Button type="button" variant="ghost" onClick={() => navigate(-1)}>
+            <Button type="button" variant="ghost" disabled={updating} onClick={cancelEdit}>
               Cancel
             </Button>
             <Button type="submit" form="queue-form" disabled={isSaving || waitingForQueue}>
