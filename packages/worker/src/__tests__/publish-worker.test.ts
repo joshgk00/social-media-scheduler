@@ -71,7 +71,7 @@ function createBudgetDb(selectRows: unknown[][]) {
       {
         limit: 200,
         count: 198,
-        windowStart: new Date('2026-05-21T13:00:00Z'),
+        windowStart: new Date(),
         warnThresholdPercent: 80,
       },
     ]),
