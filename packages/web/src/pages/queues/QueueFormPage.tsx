@@ -1,13 +1,20 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams, useLocation } from 'react-router';
-import { useIsMutating, useQueryClient, type MutationFilters } from '@tanstack/react-query';
+import { useMutationState, useQueryClient, type MutationFilters } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { AlertCircle, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 
-import { useQueue, useCreateQueue, useUpdateQueue, type QueueConfig } from '../../hooks/use-queues';
+import {
+  isUnconfirmedSave,
+  useQueue,
+  useCreateQueue,
+  useUpdateQueue,
+  type QueueConfig,
+  type QueueUpdate,
+} from '../../hooks/use-queues';
 import { useProfiles } from '../../hooks/use-profiles';
 import { ScheduleBuilder, type QueueFormValues } from '../../components/queues/ScheduleBuilder';
 import { hourToTime, inferScheduleMode, timeToHour } from '../../lib/queue-schedule';
@@ -125,6 +132,38 @@ function readQueueProfileId(queue: { profileId?: string } | null | undefined): s
   return queue?.profileId ?? '';
 }
 
+function queueValues(queue: QueueConfig): QueueFormValues {
+  return {
+    name: queue.name,
+    profileId: readQueueProfileId(queue),
+    scheduleMode: inferScheduleMode(queue),
+    specificTimes: queue.hourSlots.map(hourToTime),
+    intervalType: queue.intervalType as 'fixed' | 'variable',
+    intervalValue: queue.intervalValue,
+    intervalUnit: queue.intervalUnit as QueueFormValues['intervalUnit'],
+    daysOfWeek: queue.daysOfWeek,
+    hourSlots: queue.hourSlots,
+    startDate: queue.startDate ?? '',
+    seasonalStart: queue.seasonalStart ?? undefined,
+    seasonalEnd: queue.seasonalEnd ?? undefined,
+    seasonalRepeat: queue.seasonalRepeat,
+    isRecycling: queue.isRecycling,
+    notes: queue.notes ?? '',
+  };
+}
+
+function checkedSaveMessage(queue: QueueConfig, draft?: Partial<QueueFormValues>) {
+  const saved = queueValues(queue);
+  const fields = Object.keys(draft ?? {}) as (keyof QueueFormValues)[];
+  if (!fields.length) return 'The form shows the latest settings and keeps any new edits.';
+  const differences = fields
+    .filter((field) => JSON.stringify(saved[field]) !== JSON.stringify(draft?.[field]))
+    .map((field) => FIELD_LABELS[field]);
+  return differences.length
+    ? `Saved values differ for ${differences.join(', ')}. The form keeps your edits.`
+    : 'The saved values match the edits you sent. The form keeps any newer edits.';
+}
+
 function isApiValidationIssue(value: unknown): value is ApiValidationIssue {
   return value !== null && typeof value === 'object';
 }
@@ -171,8 +210,13 @@ function QueueForm({ id }: { id?: string }) {
     mutationKey: ['queues', 'update'],
     predicate: ({ state }) => (state.variables as { id: string } | undefined)?.id === id,
   };
-  const updating = useIsMutating(updates) > 0;
-  const ready = !updating && queue.isSuccess && queue.fetchStatus === 'idle';
+  const saves = useMutationState({ filters: updates });
+  const updating = saves.some(({ status }) => status === 'pending');
+  const lastSave = saves.at(-1);
+  const unconfirmed = lastSave?.error && isUnconfirmedSave(lastSave.error);
+  const draft = unconfirmed ? (lastSave.variables as QueueUpdate).draft : undefined;
+  const needsCheck = unconfirmed && queryClient.getQueryState(['queues', id])?.isInvalidated;
+  const ready = !updating && !needsCheck && queue.isSuccess && queue.fetchStatus === 'idle';
   const waitingForQueue = isEditing && (!ready || loadedQueue !== existingQueue);
   const { data: profiles } = useProfiles();
   const createQueueMutation = useCreateQueue();
@@ -188,26 +232,16 @@ function QueueForm({ id }: { id?: string }) {
 
   useEffect(() => {
     if (isEditing && ready && existingQueue && existingQueue !== loadedQueue) {
-      form.reset({
-        name: existingQueue.name,
-        profileId: readQueueProfileId(existingQueue),
-        scheduleMode: inferScheduleMode(existingQueue),
-        specificTimes: existingQueue.hourSlots.map(hourToTime),
-        intervalType: existingQueue.intervalType as 'fixed' | 'variable',
-        intervalValue: existingQueue.intervalValue,
-        intervalUnit: existingQueue.intervalUnit as QueueFormValues['intervalUnit'],
-        daysOfWeek: existingQueue.daysOfWeek,
-        hourSlots: existingQueue.hourSlots,
-        startDate: existingQueue.startDate ?? '',
-        seasonalStart: existingQueue.seasonalStart ?? undefined,
-        seasonalEnd: existingQueue.seasonalEnd ?? undefined,
-        seasonalRepeat: existingQueue.seasonalRepeat,
-        isRecycling: existingQueue.isRecycling,
-        notes: existingQueue.notes ?? '',
-      }, { keepDirtyValues: true });
+      form.reset(queueValues(existingQueue), { keepDirtyValues: true });
+      // On re-entry recover only fields the user edited, never the old queue snapshot.
+      if (!loadedQueue && draft) {
+        for (const field of Object.keys(draft) as (keyof QueueFormValues)[]) {
+          form.setValue(field, draft[field], { shouldDirty: true });
+        }
+      }
       setLoadedQueue(existingQueue);
     }
-  }, [existingQueue, form, isEditing, loadedQueue, ready]);
+  }, [draft, existingQueue, form, isEditing, loadedQueue, ready]);
 
   useEffect(() => {
     if (!isEditing && copiedConfig) {
@@ -280,7 +314,7 @@ function QueueForm({ id }: { id?: string }) {
 
     if (isEditing && id) {
       updateQueueMutation.mutate(
-        { id, input: payload },
+        { id, input: payload, draft: form.getValues(undefined, { dirtyFields: true }) },
         {
           onSuccess: () => {
             setSaveError(null);
@@ -288,7 +322,7 @@ function QueueForm({ id }: { id?: string }) {
             navigate(`/queues/${id}`);
           },
           onError: (error) => {
-            setSaveError(formatQueueSaveError(error));
+            if (!isUnconfirmedSave(error)) setSaveError(formatQueueSaveError(error));
           },
         },
       );
@@ -320,8 +354,23 @@ function QueueForm({ id }: { id?: string }) {
     </Alert>
   ) : null;
 
+  const recovery = loadProblem ?? (unconfirmed ? (
+    <Alert>
+      <AlertTitle>We couldn’t confirm the save</AlertTitle>
+      <AlertDescription>
+        {needsCheck || !existingQueue
+          ? 'The save may still finish. Check the saved settings before saving again.'
+          : checkedSaveMessage(existingQueue, draft)}
+      </AlertDescription>
+      <Button type="button" variant="outline" size="sm" className="mt-3"
+        disabled={queue.isFetching} onClick={() => void queue.refetch()}>
+        Check saved settings
+      </Button>
+    </Alert>
+  ) : null);
+
   if (isEditing && !loadedQueue) {
-    if (loadProblem) return <main className="p-6 lg:p-8">{loadProblem}</main>;
+    if (recovery) return <main className="p-6 lg:p-8">{recovery}</main>;
     return (
       <main className="p-6 lg:p-8 space-y-6">
         <p role="status" className="sr-only">Loading queue…</p>
@@ -353,7 +402,7 @@ function QueueForm({ id }: { id?: string }) {
         }
       />
 
-      {loadProblem}
+      {recovery}
       {isEditing && queue.isFetching && <p role="status">Refreshing queue settings…</p>}
       <Form {...form}>
         <form id="queue-form" onSubmit={form.handleSubmit(onSubmit)} className="space-y-5" noValidate>

@@ -101,7 +101,9 @@ describe('useUpdateQueue', () => {
 
     await save();
 
-    expect(apiClient.put).toHaveBeenCalledExactlyOnceWith(detailUrl, { name: updated.name });
+    expect(apiClient.put).toHaveBeenCalledExactlyOnceWith(
+      detailUrl, { name: updated.name }, { signal: expect.any(AbortSignal) },
+    );
     expect(reads.map(({ url }) => url).sort()).toEqual([
       detailUrl,
       '/api/queues?status=active',

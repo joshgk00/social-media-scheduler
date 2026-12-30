@@ -18,6 +18,12 @@ const saved = { ...original, name: 'Renamed' };
 const name = () => screen.getByLabelText('Queue name');
 const notes = () => screen.getByPlaceholderText(/Optional notes about/);
 const save = () => screen.getByRole('button', { name: 'Save Queue' });
+const check = () => screen.getByRole('button', { name: 'Check saved settings' });
+
+async function reachDeadline() {
+  await act(async () => vi.advanceTimersByTimeAsync(15_010));
+  vi.useRealTimers();
+}
 
 function setup(stale = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
@@ -53,6 +59,7 @@ function setup(stale = false) {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   onlineManager.setOnline(true);
@@ -94,7 +101,7 @@ it('waits for the saved queue on re-entry before submitting a notes-only edit', 
   await waitFor(() => expect(put).toHaveBeenCalledTimes(3));
   expect(put).toHaveBeenLastCalledWith('/api/queues/queue-1', expect.objectContaining({
     name: saved.name, notes: 'Third edit',
-  }));
+  }), { signal: expect.any(AbortSignal) });
 });
 
 it('keeps dirty fields, refreshes clean ones and blocks submission during a refresh', async () => {
@@ -162,4 +169,121 @@ it('waits for a previous save of this queue while leaving other queues editable'
   await act(async () => reads[0](saved));
   await waitFor(() => expect(name()).toHaveValue(saved.name));
   expect(save()).toBeEnabled();
+});
+
+it('times out a stalled refresh, keeps edits and ignores the old read after retry', async () => {
+  const { client, put, reads } = setup();
+  fireEvent.change(notes(), { target: { value: 'Local note' } });
+  vi.useFakeTimers();
+  await act(async () => {
+    void client.invalidateQueries({ queryKey: key, exact: true });
+  });
+  const init = vi.mocked(fetch).mock.calls[0][1]!;
+  expect(init.cache).toBe('no-store');
+  expect(init.signal?.aborted).toBe(false);
+  await reachDeadline();
+  expect(init.signal?.aborted).toBe(true);
+  expect(save()).toBeDisabled();
+  expect(notes()).toHaveValue('Local note');
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(reads).toHaveLength(2);
+  await act(async () => reads[1](saved));
+  await waitFor(() => expect(save()).toBeEnabled());
+  await act(async () => reads[0](original));
+  expect(name()).toHaveValue(saved.name);
+  expect(notes()).toHaveValue('Local note');
+  expect(put).not.toHaveBeenCalled();
+});
+
+it('checks a timed-out save without replaying it and refreshes again on a late success', async () => {
+  const { put, reads } = setup();
+  let finish!: () => void;
+  put.mockReturnValueOnce(new Promise((resolve) => {
+    finish = () => resolve({ ...original, notes: 'Local note' });
+  }));
+  fireEvent.change(notes(), { target: { value: 'Local note' } });
+  vi.useFakeTimers();
+  await act(async () => fireEvent.click(save()));
+  const signal = put.mock.calls[0][2]!.signal!;
+  expect(signal.aborted).toBe(false);
+  await reachDeadline();
+  expect(signal.aborted).toBe(true);
+  expect(screen.getByRole('alert')).toHaveTextContent('couldn’t confirm');
+  expect(save()).toBeDisabled();
+  expect(reads).toHaveLength(0);
+  await act(async () => fireEvent.submit(name().closest('form')!));
+  expect(put).toHaveBeenCalledOnce();
+  fireEvent.click(check());
+  await act(async () => reads[0](original));
+  await waitFor(() => expect(save()).toBeEnabled());
+  expect(screen.getByRole('alert')).toHaveTextContent('differ for Internal notes');
+  expect(notes()).toHaveValue('Local note');
+  fireEvent.change(notes(), { target: { value: 'A newer draft' } });
+  await act(async () => finish());
+  await waitFor(() => expect(save()).toBeDisabled());
+  expect(reads).toHaveLength(2);
+  await act(async () => reads[1]({ ...saved, notes: 'Local note' }));
+  await waitFor(() => expect(save()).toBeEnabled());
+  expect(name()).toHaveValue(saved.name);
+  expect(notes()).toHaveValue('A newer draft');
+  expect(screen.getByRole('alert')).toHaveTextContent('match the edits you sent');
+  expect(put).toHaveBeenCalledOnce();
+});
+
+it('restores only edited fields when the save times out after leaving the editor', async () => {
+  const { put, reads } = setup();
+  put.mockReturnValueOnce(new Promise(() => {}));
+  fireEvent.change(notes(), { target: { value: 'Unsaved note' } });
+  fireEvent.change(screen.getByLabelText('Publish time 1'), { target: { value: '11:00' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Weekdays' }));
+  vi.useFakeTimers();
+  await act(async () => fireEvent.click(save()));
+  fireEvent.click(screen.getByRole('link', { name: 'Leave' }));
+  await reachDeadline();
+  expect(reads).toHaveLength(0);
+  fireEvent.click(screen.getByRole('link', { name: 'Return' }));
+  expect(screen.queryByLabelText('Queue name')).toBeNull();
+  await act(async () => reads[0]({ ...saved, notes: 'Server note', hourSlots: [9] }));
+  await waitFor(() => expect(name()).toHaveValue(saved.name));
+  expect(notes()).toHaveValue('Unsaved note');
+  expect(screen.getByLabelText('Publish time 1')).toHaveValue('11:00');
+  expect(screen.getByRole('checkbox', { name: 'Friday' })).toBeChecked();
+  expect(put).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['lost connection', new TypeError('Connection lost')],
+  ['truncated response', new SyntaxError('Invalid JSON')],
+  ['gateway timeout', Object.assign(new Error('Timeout'), { status: 504 })],
+] as const)('keeps the draft after a %s and a failed check until a fresh read succeeds', async (_, error) => {
+  const { put, reads } = setup();
+  put.mockRejectedValueOnce(error);
+  fireEvent.change(notes(), { target: { value: 'Draft' } });
+  fireEvent.click(save());
+  await waitFor(() => expect(check()).toBeEnabled());
+  fireEvent.click(check());
+  await act(async () => reads[0]({}, 503));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled());
+  expect(save()).toBeDisabled();
+  expect(notes()).toHaveValue('Draft');
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await act(async () => reads[1](saved));
+  await waitFor(() => expect(save()).toBeEnabled());
+  expect(name()).toHaveValue(saved.name);
+  expect(notes()).toHaveValue('Draft');
+  expect(put).toHaveBeenCalledOnce();
+});
+
+it('does not queue an offline save for replay when the browser reconnects', async () => {
+  const { put } = setup();
+  fireEvent.change(notes(), { target: { value: 'Offline draft' } });
+  await act(async () => onlineManager.setOnline(false));
+  fireEvent.click(save());
+  expect(await screen.findByRole('alert')).toHaveTextContent(/offline/i);
+  expect(put).not.toHaveBeenCalled();
+  await act(async () => onlineManager.setOnline(true));
+  expect(put).not.toHaveBeenCalled();
+  expect(notes()).toHaveValue('Offline draft');
+  fireEvent.click(save());
+  await waitFor(() => expect(put).toHaveBeenCalledOnce());
 });
