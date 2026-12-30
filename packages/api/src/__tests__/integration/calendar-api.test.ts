@@ -315,6 +315,36 @@ describe('calendar API integration', () => {
     ).toBe(true);
   });
 
+  it('keeps the same calendar previews when scheduled and creation times tie', async () => {
+    const post = {
+      userId: USER_A_ID,
+      profileId: PROFILE_A_LINKEDIN_ID,
+      platform: 'linkedin',
+      status: 'scheduled' as const,
+      text: 'Same scheduled slot',
+      scheduledAt: new Date('2026-07-20T09:00:00.000Z'),
+      createdAt: new Date('2026-07-19T09:00:00.000Z'),
+    };
+    const firstCreated = '00000000-0000-4000-8000-0000000007fd';
+    const lowerId = '00000000-0000-4000-8000-0000000007fb';
+    const higherId = '00000000-0000-4000-8000-0000000007fc';
+    await db.insert(posts).values([
+      { ...post, id: higherId },
+      { ...post, id: lowerId },
+      { ...post, id: firstCreated, createdAt: new Date('2026-07-18T09:00:00.000Z') },
+    ]);
+
+    const response = await request(createSessionApp(USER_A_ID)).get('/api/calendar').query({
+      from: '2026-07-20T08:59:00.000Z',
+      to: '2026-07-20T09:01:00.000Z',
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.body.events.map((event: { id: string }) => event.id)).toEqual([
+      firstCreated, lowerId, higherId,
+    ]);
+  });
+
   it('marks same-profile events within five minutes as conflicts', async () => {
     const app = createSessionApp(USER_A_ID);
 

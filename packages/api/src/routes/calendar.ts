@@ -98,7 +98,7 @@ export function createCalendarRouter({ db }: CalendarDependencies): Router {
       .from(posts)
       .leftJoin(socialProfiles, eq(posts.profileId, socialProfiles.id))
       .where(and(...conditions))
-      .orderBy(asc(posts.scheduledAt), asc(posts.createdAt));
+      .orderBy(asc(posts.scheduledAt), asc(posts.createdAt), asc(posts.id));
 
     const events = eventRows.map((eventRow) => {
       if (!eventRow.profileId || !eventRow.scheduledAt) {
