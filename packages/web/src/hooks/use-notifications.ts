@@ -170,7 +170,6 @@ export function useMarkRead() {
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
-      queryClient.invalidateQueries({ queryKey: ['notifications', 'unreadCount'] });
     },
   });
 }
@@ -201,7 +200,6 @@ export function useMarkAllRead() {
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
-      queryClient.invalidateQueries({ queryKey: ['notifications', 'unreadCount'] });
     },
   });
 }
@@ -213,7 +211,6 @@ export function useClearRead() {
     mutationFn: () => apiClient.post<{ ok: boolean; deleted: number }>('/api/notifications/clear-read'),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
-      queryClient.invalidateQueries({ queryKey: ['notifications', 'unreadCount'] });
     },
   });
 }
