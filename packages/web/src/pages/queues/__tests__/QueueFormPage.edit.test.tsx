@@ -287,3 +287,32 @@ it('does not queue an offline save for replay when the browser reconnects', asyn
   fireEvent.click(save());
   await waitFor(() => expect(put).toHaveBeenCalledOnce());
 });
+
+it('still offers a fresh read if an uncertain save leaves the mutation cache', async () => {
+  const { client, put, reads } = setup();
+  let fail!: () => void;
+  put.mockReturnValueOnce(new Promise((_, reject) => {
+    fail = () => reject(new TypeError('Connection lost'));
+  }));
+  fireEvent.change(notes(), { target: { value: 'Local note' } });
+  fireEvent.click(save());
+  await waitFor(() => expect(put).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole('link', { name: 'Leave' }));
+  fireEvent.click(await screen.findByRole('link', { name: 'Return' }));
+  await act(async () => fail());
+  await waitFor(() => expect(check()).toBeEnabled());
+  expect(reads).toHaveLength(0);
+
+  // A mutation without an observer expires while the queue query remains active.
+  const cache = client.getMutationCache();
+  const expired = cache.getAll().find((item) => item.state.status === 'error')!;
+  await act(async () => cache.remove(expired));
+  expect(cache.getAll()).toHaveLength(0);
+  expect(screen.queryByLabelText('Queue name')).toBeNull();
+  fireEvent.click(check());
+  await act(async () => reads[0](saved));
+  await waitFor(() => expect(save()).toBeEnabled());
+  expect(name()).toHaveValue(saved.name);
+  expect(notes()).toHaveValue('Local note');
+  expect(put).toHaveBeenCalledOnce();
+});

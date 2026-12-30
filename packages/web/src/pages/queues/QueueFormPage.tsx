@@ -213,9 +213,17 @@ function QueueForm({ id }: { id?: string }) {
   const saves = useMutationState({ filters: updates });
   const updating = saves.some(({ status }) => status === 'pending');
   const lastSave = saves.at(-1);
-  const unconfirmed = lastSave?.error && isUnconfirmedSave(lastSave.error);
-  const draft = unconfirmed ? (lastSave.variables as QueueUpdate).draft : undefined;
-  const needsCheck = unconfirmed && queryClient.getQueryState(['queues', id])?.isInvalidated;
+  const failedSave = lastSave && isUnconfirmedSave(lastSave.error)
+    ? lastSave.variables as QueueUpdate
+    : undefined;
+  const [retainedSave, setRetainedSave] = useState<QueueUpdate>();
+  useEffect(() => {
+    // The previous editor's mutation can expire while this one waits for a fresh read.
+    if (lastSave) setRetainedSave(failedSave);
+  }, [lastSave, failedSave]);
+  const unconfirmed = lastSave ? failedSave : retainedSave;
+  const draft = unconfirmed?.draft;
+  const needsCheck = isEditing && queryClient.getQueryState(['queues', id])?.isInvalidated;
   const ready = !updating && !needsCheck && queue.isSuccess && queue.fetchStatus === 'idle';
   const waitingForQueue = isEditing && (!ready || loadedQueue !== existingQueue);
   const { data: profiles } = useProfiles();
