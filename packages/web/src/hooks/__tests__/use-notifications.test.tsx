@@ -266,6 +266,56 @@ describe('use-notifications hooks', () => {
     });
   });
 
+  it('discards the first list response if Clear read succeeds while the page loads', async () => {
+    const { queryClient, Wrapper } = createWrapper();
+    const first = deferred<ReturnType<typeof list>>();
+    const count = deferred<{ count: number }>();
+    const remaining = list(25, rows.filter((row) => row.readAt === null));
+    vi.mocked(apiClient.get)
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(count.promise)
+      .mockResolvedValue(remaining);
+    const { result } = renderHook(
+      () => ({ page: useNotifications(pageFilters), count: useUnreadCount(), clear: useClearRead() }),
+      { wrapper: Wrapper },
+    );
+
+    expect(getPaths()).toEqual(['/api/notifications?page=1', countUrl].sort());
+    await act(() => result.current.clear.mutateAsync());
+    await act(async () => {
+      first.resolve(list(25));
+      count.resolve({ count: remaining.total });
+    });
+
+    await waitFor(() => expect(result.current.page.data).toEqual(remaining));
+    expect(queryClient.getQueryData(pageKey)).toEqual(remaining);
+    expect(queryClient.getQueryData(countKey)).toEqual({ count: remaining.total });
+    expect(getPaths()).toEqual(['/api/notifications?page=1', '/api/notifications?page=1', countUrl].sort());
+  });
+
+  it('keeps a list stale when its pending refresh completes after leaving and clearing read rows', async () => {
+    const { queryClient, Wrapper } = createWrapper();
+    queryClient.setQueryDefaults(['notifications'], { gcTime: Infinity });
+    const pending = deferred<ReturnType<typeof list>>();
+    const remaining = list(25, rows.filter((row) => row.readAt === null));
+    queryClient.setQueryData(pageKey, list(25));
+    vi.mocked(apiClient.get).mockReturnValueOnce(pending.promise).mockResolvedValue(remaining);
+    const page = renderHook(() => useNotifications(pageFilters), { wrapper: Wrapper });
+    const clear = renderHook(useClearRead, { wrapper: Wrapper });
+    const refresh = page.result.current.refetch();
+    page.unmount();
+
+    await act(() => clear.result.current.mutateAsync());
+    pending.resolve(list(25));
+    await refresh;
+    expect(queryClient.getQueryState(pageKey)?.isInvalidated).toBe(true);
+    expect(apiClient.get).toHaveBeenCalledTimes(1);
+
+    const reopened = renderHook(() => useNotifications(pageFilters), { wrapper: Wrapper });
+    await waitFor(() => expect(reopened.result.current.data).toEqual(remaining));
+    expect(apiClient.get).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the latest count when writes and their refreshes finish in reverse order', async () => {
     const { result, queryClient } = mountCount(2);
     const firstWrite = deferred<{ ok: boolean }>();
