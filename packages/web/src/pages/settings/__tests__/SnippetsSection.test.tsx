@@ -43,4 +43,20 @@ describe('SnippetsSection', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Update snippet' })).toBeInTheDocument();
   });
+
+  it('keeps unsaved edits across renders and discards them on cancel', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<SnippetsSection />);
+    await user.click(screen.getByText('Launch CTA'));
+
+    const name = screen.getByLabelText('Name');
+    await user.clear(name);
+    await user.type(name, 'Draft CTA');
+    rerender(<SnippetsSection />);
+    expect(screen.getByLabelText('Name')).toHaveValue('Draft CTA');
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await user.click(screen.getByText('Launch CTA'));
+    expect(screen.getByLabelText('Name')).toHaveValue('Launch CTA');
+  });
 });

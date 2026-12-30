@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useEffectEvent } from 'react';
 import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Loader2 } from 'lucide-react';
@@ -40,6 +40,7 @@ export function SnippetFormDialog({ open, onOpenChange, snippet }: SnippetFormDi
   const updateSnippetMutation = useUpdateSnippet();
   const isEditMode = !!snippet;
   const activeMutation = isEditMode ? updateSnippetMutation : createSnippetMutation;
+  const resetMutationOnClose = useEffectEvent(() => activeMutation.reset());
 
   const {
     control,
@@ -56,7 +57,7 @@ export function SnippetFormDialog({ open, onOpenChange, snippet }: SnippetFormDi
   useEffect(() => {
     if (!open) {
       reset(INITIAL_VALUES);
-      activeMutation.reset();
+      resetMutationOnClose();
       return;
     }
 
@@ -70,7 +71,7 @@ export function SnippetFormDialog({ open, onOpenChange, snippet }: SnippetFormDi
     }
 
     reset(INITIAL_VALUES);
-  }, [activeMutation, open, reset, snippet]);
+  }, [open, reset, snippet]);
 
   async function onSubmit(values: CreateSnippetInput) {
     try {
