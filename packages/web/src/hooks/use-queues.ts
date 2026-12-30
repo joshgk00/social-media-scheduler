@@ -100,9 +100,8 @@ export function useUpdateQueue() {
   return useMutation({
     mutationFn: ({ id, input }: { id: string; input: UpdateQueueInput }) =>
       apiClient.put<QueueDetail>(`/api/queues/${id}`, input),
-    onSuccess: (_data, variables) => {
+    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['queues'] });
-      queryClient.invalidateQueries({ queryKey: ['queues', variables.id] });
     },
   });
 }
