@@ -1,12 +1,20 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useLocation } from 'react-router';
+import { useMutationState, useQueryClient, type MutationFilters } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { AlertCircle, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 
-import { useQueue, useCreateQueue, useUpdateQueue, type QueueConfig } from '../../hooks/use-queues';
+import {
+  isUnconfirmedSave,
+  useQueue,
+  useCreateQueue,
+  useUpdateQueue,
+  type QueueConfig,
+  type QueueUpdate,
+} from '../../hooks/use-queues';
 import { useProfiles } from '../../hooks/use-profiles';
 import { ScheduleBuilder, type QueueFormValues } from '../../components/queues/ScheduleBuilder';
 import { hourToTime, inferScheduleMode, timeToHour } from '../../lib/queue-schedule';
@@ -124,6 +132,43 @@ function readQueueProfileId(queue: { profileId?: string } | null | undefined): s
   return queue?.profileId ?? '';
 }
 
+function queueValues(queue: QueueConfig): QueueFormValues {
+  return {
+    name: queue.name,
+    profileId: readQueueProfileId(queue),
+    scheduleMode: inferScheduleMode(queue),
+    specificTimes: queue.hourSlots.map(hourToTime),
+    intervalType: queue.intervalType as 'fixed' | 'variable',
+    intervalValue: queue.intervalValue,
+    intervalUnit: queue.intervalUnit as QueueFormValues['intervalUnit'],
+    daysOfWeek: queue.daysOfWeek,
+    hourSlots: queue.hourSlots,
+    startDate: queue.startDate ?? '',
+    seasonalStart: queue.seasonalStart ?? undefined,
+    seasonalEnd: queue.seasonalEnd ?? undefined,
+    seasonalRepeat: queue.seasonalRepeat,
+    isRecycling: queue.isRecycling,
+    notes: queue.notes ?? '',
+  };
+}
+
+function checkedSaveMessage(queue: QueueConfig, draft?: Partial<QueueFormValues>) {
+  const saved = queueValues(queue);
+  const fields = Object.keys(draft ?? {}) as (keyof QueueFormValues)[];
+  if (!fields.length) return 'The form shows the latest settings and keeps any new edits.';
+  const differences = fields
+    .filter((field) => JSON.stringify(saved[field]) !== JSON.stringify(draft?.[field]))
+    .map((field) => FIELD_LABELS[field]);
+  return differences.length
+    ? `Saved values differ for ${differences.join(', ')}. The form keeps your edits.`
+    : 'The saved values match the edits you sent. The form keeps any newer edits.';
+}
+
+function changedFields(before: Partial<QueueFormValues>, after: QueueFormValues) {
+  const fields = Object.keys(before) as (keyof QueueFormValues)[];
+  return fields.filter((field) => JSON.stringify(before[field]) !== JSON.stringify(after[field]));
+}
+
 function isApiValidationIssue(value: unknown): value is ApiValidationIssue {
   return value !== null && typeof value === 'object';
 }
@@ -152,12 +197,41 @@ export function formatQueueSaveError(error: unknown): string {
 }
 
 export default function QueueFormPage() {
-  const navigate = useNavigate();
   const { id } = useParams<{ id: string }>();
+  return <QueueForm key={id} id={id} />;
+}
+
+function QueueForm({ id }: { id?: string }) {
+  const navigate = useNavigate();
   const location = useLocation();
   const isEditing = !!id;
 
-  const { data: existingQueue, isLoading: isQueueLoading } = useQueue(id ?? '');
+  const queryClient = useQueryClient();
+  const queue = useQueue(id ?? '');
+  const existingQueue = queue.data;
+  const [loadedQueue, setLoadedQueue] = useState<typeof existingQueue>();
+  // The previous editor can unmount while its save is still in flight.
+  const updates: MutationFilters = {
+    mutationKey: ['queues', 'update'],
+    predicate: ({ state }) => (state.variables as { id: string } | undefined)?.id === id,
+  };
+  const saves = useMutationState({ filters: updates });
+  const updating = saves.some(({ status }) => status === 'pending');
+  const lastSave = saves.at(-1);
+  const failedSave = lastSave && isUnconfirmedSave(lastSave.error)
+    ? lastSave.variables as QueueUpdate
+    : undefined;
+  const submittedValues = useRef<QueueFormValues | null>(null);
+  const [retainedSave, setRetainedSave] = useState<QueueUpdate>();
+  useEffect(() => {
+    // The previous editor's mutation can expire while this one waits for a fresh read.
+    if (lastSave) setRetainedSave(failedSave);
+  }, [lastSave, failedSave]);
+  const unconfirmed = lastSave ? failedSave : retainedSave;
+  const draft = unconfirmed?.draft;
+  const needsCheck = isEditing && queryClient.getQueryState(['queues', id])?.isInvalidated;
+  const ready = !updating && !needsCheck && queue.isSuccess && queue.fetchStatus === 'idle';
+  const waitingForQueue = isEditing && (!ready || loadedQueue !== existingQueue);
   const { data: profiles } = useProfiles();
   const createQueueMutation = useCreateQueue();
   const updateQueueMutation = useUpdateQueue();
@@ -171,33 +245,28 @@ export default function QueueFormPage() {
   });
 
   useEffect(() => {
-    if (isEditing && existingQueue) {
-      form.reset({
-        name: existingQueue.name,
-        profileId: readQueueProfileId(existingQueue),
-        scheduleMode: inferScheduleMode(existingQueue),
-        specificTimes: existingQueue.hourSlots.map(hourToTime),
-        intervalType: existingQueue.intervalType as 'fixed' | 'variable',
-        intervalValue: existingQueue.intervalValue,
-        intervalUnit: existingQueue.intervalUnit as QueueFormValues['intervalUnit'],
-        daysOfWeek: existingQueue.daysOfWeek,
-        hourSlots: existingQueue.hourSlots,
-        startDate: existingQueue.startDate ?? undefined,
-        seasonalStart: existingQueue.seasonalStart ?? undefined,
-        seasonalEnd: existingQueue.seasonalEnd ?? undefined,
-        seasonalRepeat: existingQueue.seasonalRepeat,
-        isRecycling: existingQueue.isRecycling,
-        notes: existingQueue.notes ?? undefined,
-      });
+    if (isEditing && ready && existingQueue && existingQueue !== loadedQueue) {
+      // Returning to the old default does not count as dirty. Compare at read
+      // time because the user can keep editing after a timeout or during a retry.
+      const current = form.getValues();
+      // A late write can appear on a later read. Only the fields the user
+      // originally edited need protection then. Other fields can still refresh.
+      const submitted = submittedValues.current ?? (loadedQueue ? draft : undefined);
+      const newerEdits = submitted ? changedFields(submitted, current) : [];
+      form.reset(queueValues(existingQueue), { keepDirtyValues: true });
+      for (const field of newerEdits) {
+        form.setValue(field, current[field], { shouldDirty: true });
+      }
+      submittedValues.current = null;
+      // On re-entry recover only fields the user edited, never the old queue snapshot.
+      if (!loadedQueue && draft) {
+        for (const field of Object.keys(draft) as (keyof QueueFormValues)[]) {
+          form.setValue(field, draft[field], { shouldDirty: true });
+        }
+      }
+      setLoadedQueue(existingQueue);
     }
-  }, [isEditing, existingQueue]); // eslint-disable-line react-hooks/exhaustive-deps -- form.reset is stable
-
-  useEffect(() => {
-    const profileId = readQueueProfileId(existingQueue);
-    if (isEditing && profileId && profiles?.some((profile) => profile.id === profileId)) {
-      form.setValue('profileId', profileId, { shouldValidate: true });
-    }
-  }, [existingQueue, form, isEditing, profiles]);
+  }, [draft, existingQueue, form, isEditing, loadedQueue, ready]);
 
   useEffect(() => {
     if (!isEditing && copiedConfig) {
@@ -225,6 +294,17 @@ export default function QueueFormPage() {
   const isSaving = createQueueMutation.isPending || updateQueueMutation.isPending;
 
   function onSubmit(values: QueueFormValues) {
+    if (id) {
+      // A refresh can start or finish while the form validates, before React renders.
+      const detail = queryClient.getQueryState(['queues', id]);
+      if (
+        waitingForQueue ||
+        queryClient.isMutating(updates) > 0 ||
+        detail?.fetchStatus !== 'idle' ||
+        detail.isInvalidated ||
+        detail.data !== loadedQueue
+      ) return;
+    }
     setSaveError(null);
     if (
       values.scheduleMode === 'specific' &&
@@ -258,15 +338,23 @@ export default function QueueFormPage() {
     };
 
     if (isEditing && id) {
+      const submitted = structuredClone(form.getValues());
+      submittedValues.current = submitted;
       updateQueueMutation.mutate(
-        { id, input: payload },
+        { id, input: payload, draft: form.getValues(undefined, { dirtyFields: true }) },
         {
           onSuccess: () => {
             setSaveError(null);
+            if (changedFields(submitted, form.getValues()).length) {
+              toast.success('Queue updated. Your newer edits are still unsaved.');
+              return;
+            }
             toast.success('Queue updated.');
             navigate(`/queues/${id}`);
           },
           onError: (error) => {
+            if (isUnconfirmedSave(error)) return;
+            submittedValues.current = null;
             setSaveError(formatQueueSaveError(error));
           },
         },
@@ -285,9 +373,51 @@ export default function QueueFormPage() {
     }
   }
 
-  if (isEditing && isQueueLoading) {
+  function cancelEdit() {
+    if (isEditing) {
+      // Otherwise a later visit could restore a discarded edit over the saved settings.
+      const cache = queryClient.getMutationCache();
+      for (const attempt of cache.findAll({ ...updates, status: 'error' })) {
+        if (isUnconfirmedSave(attempt.state.error)) cache.remove(attempt);
+      }
+    }
+    navigate(-1);
+  }
+
+  const loadProblem = isEditing && (queue.isPaused || (queue.isError && !queue.isFetching)) ? (
+    <Alert variant={queue.isPaused ? 'default' : 'destructive'}>
+      <AlertTitle>{queue.isPaused ? 'You’re offline' : 'Could not load the queue'}</AlertTitle>
+      <AlertDescription>
+        {queue.isPaused
+          ? 'Reconnect to load the latest queue settings.'
+          : 'Retry to load the latest settings before saving.'}
+      </AlertDescription>
+      <Button type="button" variant="outline" size="sm" className="mt-3" onClick={() => void queue.refetch()}>
+        Retry
+      </Button>
+    </Alert>
+  ) : null;
+
+  const recovery = loadProblem ?? (unconfirmed ? (
+    <Alert>
+      <AlertTitle>We couldn’t confirm the save</AlertTitle>
+      <AlertDescription>
+        {needsCheck || !existingQueue
+          ? 'The save may still finish. Check the saved settings before saving again.'
+          : checkedSaveMessage(existingQueue, draft)}
+      </AlertDescription>
+      <Button type="button" variant="outline" size="sm" className="mt-3"
+        disabled={queue.isFetching} onClick={() => void queue.refetch()}>
+        Check saved settings
+      </Button>
+    </Alert>
+  ) : null);
+
+  if (isEditing && !loadedQueue) {
+    if (recovery) return <main className="p-6 lg:p-8">{recovery}</main>;
     return (
       <main className="p-6 lg:p-8 space-y-6">
+        <p role="status" className="sr-only">Loading queue…</p>
         <Skeleton className="h-8 w-48" />
         <Skeleton className="h-10 w-full" />
         <Skeleton className="h-10 w-full" />
@@ -305,10 +435,10 @@ export default function QueueFormPage() {
         subtitle="Set a recurring schedule. Posts in this queue auto-publish on the cadence you choose."
         actions={
           <>
-            <Button type="button" variant="ghost" onClick={() => navigate(-1)}>
+            <Button type="button" variant="ghost" disabled={updating} onClick={cancelEdit}>
               Cancel
             </Button>
-            <Button type="submit" form="queue-form" disabled={isSaving}>
+            <Button type="submit" form="queue-form" disabled={isSaving || waitingForQueue}>
               {isSaving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               {isEditing ? 'Save Queue' : 'Create Queue'}
             </Button>
@@ -316,6 +446,8 @@ export default function QueueFormPage() {
         }
       />
 
+      {recovery}
+      {isEditing && queue.isFetching && <p role="status">Refreshing queue settings…</p>}
       <Form {...form}>
         <form id="queue-form" onSubmit={form.handleSubmit(onSubmit)} className="space-y-5" noValidate>
           <Card title="Basics" padded>

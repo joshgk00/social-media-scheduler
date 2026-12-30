@@ -1,17 +1,18 @@
 let csrfToken: string | null = null;
 
-async function fetchCsrfToken(): Promise<string> {
-  const res = await fetch('/api/auth/csrf-token', { credentials: 'include' });
+async function fetchCsrfToken(signal?: AbortSignal): Promise<string> {
+  const res = await fetch('/api/auth/csrf-token', { credentials: 'include', signal });
   if (!res.ok) throw new Error('Failed to fetch CSRF token');
   const data = await res.json();
+  signal?.throwIfAborted();
   const token: string = data.token;
   csrfToken = token;
   return token;
 }
 
-export async function getCsrfToken(): Promise<string> {
+export async function getCsrfToken(signal?: AbortSignal): Promise<string> {
   if (csrfToken) return csrfToken;
-  return fetchCsrfToken();
+  return fetchCsrfToken(signal);
 }
 
 function createError(message: string, status: number, body: Record<string, unknown>): Error {
@@ -34,7 +35,7 @@ function filenameFromContentDisposition(contentDisposition: string | null): stri
   return filenameMatch?.[1] ?? null;
 }
 
-async function mutationRequest<T>(method: string, path: string, data?: unknown): Promise<T> {
+async function mutationRequest<T>(method: string, path: string, data?: unknown, signal?: AbortSignal): Promise<T> {
   return csrfMutationRequest<T>(path, (token) => ({
     method,
     credentials: 'include',
@@ -43,20 +44,25 @@ async function mutationRequest<T>(method: string, path: string, data?: unknown):
       'x-csrf-token': token,
     },
     body: data ? JSON.stringify(data) : undefined,
-  }));
+  }), signal);
 }
 
 async function csrfMutationRequest<T>(
   path: string,
   buildInit: (csrfToken: string) => RequestInit,
+  signal?: AbortSignal,
 ): Promise<T> {
-  const token = await getCsrfToken();
-  let res = await fetch(path, buildInit(token));
+  async function send() {
+    const token = await getCsrfToken(signal);
+    signal?.throwIfAborted();
+    return fetch(path, { ...buildInit(token), signal });
+  }
+  let res = await send();
 
   if (res.status === 403) {
+    signal?.throwIfAborted();
     csrfToken = null;
-    const newToken = await getCsrfToken();
-    res = await fetch(path, buildInit(newToken));
+    res = await send();
   }
 
   if (!res.ok) {
@@ -70,7 +76,7 @@ async function csrfMutationRequest<T>(
 }
 
 export const apiClient = {
-  async get<T = unknown>(path: string, options: { cache?: RequestCache } = {}): Promise<T> {
+  async get<T = unknown>(path: string, options: { cache?: RequestCache; signal?: AbortSignal } = {}): Promise<T> {
     const res = await fetch(path, { credentials: 'include', ...options });
     if (!res.ok) {
       const body = await parseErrorBody(res);
@@ -83,8 +89,8 @@ export const apiClient = {
     return mutationRequest<T>('POST', path, data);
   },
 
-  async put<T = unknown>(path: string, data?: unknown): Promise<T> {
-    return mutationRequest<T>('PUT', path, data);
+  async put<T = unknown>(path: string, data?: unknown, options?: { signal?: AbortSignal }): Promise<T> {
+    return mutationRequest<T>('PUT', path, data, options?.signal);
   },
 
   async patch<T = unknown>(path: string, data?: unknown): Promise<T> {

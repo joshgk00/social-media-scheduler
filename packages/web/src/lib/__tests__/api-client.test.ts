@@ -1,6 +1,42 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiClient } from '../api-client.js';
 
+describe('cancelled updates', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('does not start a write when its preparation finishes after cancellation', async () => {
+    vi.resetModules();
+    const { apiClient: fresh } = await import('../api-client.js');
+    const controller = new AbortController();
+    const requests = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      controller.abort();
+      return Response.json({});
+    });
+    await expect(fresh.put('/api/queues/one', {}, { signal: controller.signal }))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    expect(requests).toHaveBeenCalledOnce();
+    expect(requests.mock.calls[0][1]?.signal).toBe(controller.signal);
+  });
+
+  it('does not repeat a cancelled write after a late 403 response', async () => {
+    vi.resetModules();
+    const { apiClient: fresh } = await import('../api-client.js');
+    const controller = new AbortController();
+    const requests = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({}))
+      .mockImplementationOnce(async () => {
+        controller.abort();
+        return new Response(null, { status: 403 });
+      });
+    await expect(fresh.put('/api/queues/one', {}, { signal: controller.signal }))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    expect(requests).toHaveBeenCalledTimes(2);
+    expect(requests.mock.calls[1][1]).toMatchObject({ method: 'PUT', signal: controller.signal });
+  });
+});
+
 describe('apiClient cache directive contract', () => {
   let fetchSpy: ReturnType<typeof vi.spyOn>;
 
