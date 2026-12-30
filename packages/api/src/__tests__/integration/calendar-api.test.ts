@@ -1,7 +1,7 @@
 import express, { type RequestHandler } from 'express';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import request from 'supertest';
-import { inArray } from 'drizzle-orm';
+import { inArray, sql } from 'drizzle-orm';
 import {
   createDbClient,
   postTags,
@@ -315,6 +315,36 @@ describe('calendar API integration', () => {
     ).toBe(true);
   });
 
+  it('keeps the same calendar previews when scheduled and creation times tie', async () => {
+    const post = {
+      userId: USER_A_ID,
+      profileId: PROFILE_A_LINKEDIN_ID,
+      platform: 'linkedin',
+      status: 'scheduled' as const,
+      text: 'Same scheduled slot',
+      scheduledAt: new Date('2026-07-20T09:00:00.000Z'),
+      createdAt: new Date('2026-07-19T09:00:00.000Z'),
+    };
+    const firstCreated = '00000000-0000-4000-8000-0000000007fd';
+    const lowerId = '00000000-0000-4000-8000-0000000007fb';
+    const higherId = '00000000-0000-4000-8000-0000000007fc';
+    await db.insert(posts).values([
+      { ...post, id: higherId },
+      { ...post, id: lowerId },
+      { ...post, id: firstCreated, createdAt: new Date('2026-07-18T09:00:00.000Z') },
+    ]);
+
+    const response = await request(createSessionApp(USER_A_ID)).get('/api/calendar').query({
+      from: '2026-07-20T08:59:00.000Z',
+      to: '2026-07-20T09:01:00.000Z',
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.body.events.map((event: { id: string }) => event.id)).toEqual([
+      firstCreated, lowerId, higherId,
+    ]);
+  });
+
   it('marks same-profile events within five minutes as conflicts', async () => {
     const app = createSessionApp(USER_A_ID);
 
@@ -332,6 +362,38 @@ describe('calendar API integration', () => {
     expect(eventsById[CONFLICT_ONE_ID].hasConflict).toBe(true);
     expect(eventsById[CONFLICT_TWO_ID].hasConflict).toBe(true);
     expect(eventsById[NO_CONFLICT_OTHER_PROFILE_ID].hasConflict).toBe(false);
+  });
+
+  it.each([
+    ['2026-07-10T08:54:59.999999Z', false],
+    ['2026-07-10T08:55:00.000000Z', true],
+    ['2026-07-10T09:05:00.000000Z', true],
+    ['2026-07-10T09:05:00.000001Z', false],
+  ] as const)('checks a hidden publishing post at %s in one query', async (scheduledAt, hasConflict) => {
+    await db.insert(posts).values({
+      userId: USER_A_ID,
+      profileId: PROFILE_A_TWITTER_ID,
+      platform: 'twitter',
+      text: 'Outside the calendar window',
+      status: 'publishing',
+      // A JavaScript Date would drop the microseconds at the boundary.
+      scheduledAt: sql`${scheduledAt}::timestamptz`,
+    });
+    const calendarQuery = vi.spyOn(sqlClient, 'unsafe');
+    onTestFinished(() => calendarQuery.mockRestore());
+
+    const response = await request(createSessionApp(USER_A_ID)).get('/api/calendar').query({
+      from: '2026-07-10T08:59:00.000Z',
+      to: '2026-07-10T09:01:00.000Z',
+      scope: 'scheduled',
+      tagIds: [FILTER_TAG_ID],
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.body.events).toEqual([
+      expect.objectContaining({ id: TWITTER_TAGGED_ID, hasConflict }),
+    ]);
+    expect(calendarQuery).toHaveBeenCalledTimes(1);
   });
 
   it('applies scope filters for scheduled, queued, and both', async () => {

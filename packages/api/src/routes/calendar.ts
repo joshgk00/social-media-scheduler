@@ -83,33 +83,22 @@ export function createCalendarRouter({ db }: CalendarDependencies): Router {
         status: posts.status,
         scheduledAt: posts.scheduledAt,
         text: posts.text,
+        // Posts hidden by the calendar filters can still conflict with a visible event.
+        hasConflict: sql<boolean>`EXISTS (
+          SELECT 1
+          FROM ${posts} AS conflict_posts
+          WHERE conflict_posts.user_id = ${posts.userId}
+            AND conflict_posts.profile_id = ${posts.profileId}
+            AND conflict_posts.id <> ${posts.id}
+            AND conflict_posts.status IN ('scheduled', 'queued', 'publishing')
+            AND conflict_posts.scheduled_at >= ${posts.scheduledAt} - interval '5 minutes'
+            AND conflict_posts.scheduled_at <= ${posts.scheduledAt} + interval '5 minutes'
+        )`,
       })
       .from(posts)
       .leftJoin(socialProfiles, eq(posts.profileId, socialProfiles.id))
       .where(and(...conditions))
-      .orderBy(asc(posts.scheduledAt), asc(posts.createdAt));
-
-    const eventIds = eventRows.map((eventRow) => eventRow.id);
-    const conflictingEventRows = eventIds.length > 0
-      ? await db
-        .select({ id: posts.id })
-        .from(posts)
-        .where(and(
-          eq(posts.userId, userId),
-          inArray(posts.id, eventIds),
-          sql`EXISTS (
-            SELECT 1
-            FROM posts AS conflict_posts
-            WHERE conflict_posts.user_id = ${posts.userId}
-              AND conflict_posts.profile_id = ${posts.profileId}
-              AND conflict_posts.id <> ${posts.id}
-              AND conflict_posts.status IN ('scheduled', 'queued', 'publishing')
-              AND conflict_posts.scheduled_at >= ${posts.scheduledAt} - interval '5 minutes'
-              AND conflict_posts.scheduled_at <= ${posts.scheduledAt} + interval '5 minutes'
-          )`,
-        ))
-      : [];
-    const conflictingEventIds = new Set(conflictingEventRows.map((eventRow) => eventRow.id));
+      .orderBy(asc(posts.scheduledAt), asc(posts.createdAt), asc(posts.id));
 
     const events = eventRows.map((eventRow) => {
       if (!eventRow.profileId || !eventRow.scheduledAt) {
@@ -124,7 +113,7 @@ export function createCalendarRouter({ db }: CalendarDependencies): Router {
         status: eventRow.status,
         scheduledAt: eventRow.scheduledAt.toISOString(),
         textPreview: eventRow.text.slice(0, 60),
-        hasConflict: conflictingEventIds.has(eventRow.id),
+        hasConflict: eventRow.hasConflict,
       };
     });
 
